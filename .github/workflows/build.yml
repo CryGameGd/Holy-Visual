@@ -1,0 +1,404 @@
+# Holy Visuals: мод Forge 1.8.9 для Holy GL4ES. Весь проект в одном файле.
+# Положите его в репозиторий GitHub как .github/workflows/build.yml
+# Готовый мод появится во вкладке Actions, в разделе Artifacts.
+name: Build Holy Visuals
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.12"
+      - name: Create sources
+        run: |
+          mkdir -p src/main/java/holyvisuals src/main/resources
+
+          cat > settings.gradle <<'END_OF_FILE'
+          pluginManagement {
+              repositories {
+                  gradlePluginPortal()
+                  mavenCentral()
+                  maven { url = "https://maven.architectury.dev/" }
+                  maven { url = "https://maven.fabricmc.net/" }
+                  maven { url = "https://maven.minecraftforge.net/" }
+                  maven { url = "https://repo.essential.gg/repository/maven-public/" }
+              }
+          }
+          rootProject.name = "HolyVisuals"
+          END_OF_FILE
+
+          cat > build.gradle <<'END_OF_FILE'
+          buildscript {
+              repositories {
+                  mavenCentral()
+                  maven { url = "https://maven.architectury.dev/" }
+              }
+              dependencies { classpath "dev.architectury:architectury-pack200:0.1.3" }
+          }
+          plugins {
+              id "java"
+              id "gg.essential.loom" version "1.10.36"
+          }
+          version = "1.0"
+          loom { forge { pack200Provider.set(new dev.architectury.pack200.java.Pack200Adapter()) } }
+          dependencies {
+              minecraft "com.mojang:minecraft:1.8.9"
+              mappings "de.oceanlabs.mcp:mcp_stable:22-1.8.9"
+              forge "net.minecraftforge:forge:1.8.9-11.15.1.2318-1.8.9"
+          }
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = "UTF-8"
+              options.release = 8
+          }
+          END_OF_FILE
+
+          cat > gradle.properties <<'END_OF_FILE'
+          loom.platform=forge
+          org.gradle.jvmargs=-Xmx3g
+          END_OF_FILE
+
+          cat > src/main/resources/mcmod.info <<'END_OF_FILE'
+          [{"modid":"holyvisuals","name":"Holy Visuals","description":"Visuals without shaders, made for GL4ES","version":"1.0","mcversion":"1.8.9","authorList":[]}]
+          END_OF_FILE
+
+          cat > src/main/java/holyvisuals/HolyVisuals.java <<'END_OF_FILE'
+          package holyvisuals;
+
+          import holyvisuals.Settings.Feature;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.settings.KeyBinding;
+          import net.minecraft.command.CommandBase;
+          import net.minecraft.command.ICommandSender;
+          import net.minecraft.entity.EntityLivingBase;
+          import net.minecraftforge.client.ClientCommandHandler;
+          import net.minecraftforge.client.event.MouseEvent;
+          import net.minecraftforge.common.MinecraftForge;
+          import net.minecraftforge.event.entity.player.AttackEntityEvent;
+          import net.minecraftforge.fml.client.registry.ClientRegistry;
+          import net.minecraftforge.fml.common.Mod;
+          import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+          import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+          import net.minecraftforge.fml.common.gameevent.TickEvent;
+          import org.lwjgl.input.Keyboard;
+          import java.util.ArrayDeque;
+          import java.util.Deque;
+
+          @Mod(modid = "holyvisuals", name = "Holy Visuals", version = "1.0",
+               clientSideOnly = true, acceptedMinecraftVersions = "[1.8.9]")
+          public class HolyVisuals {
+              private static final Minecraft MC = Minecraft.getMinecraft();
+              private static final Deque<Long> CLICKS = new ArrayDeque<Long>();
+              private static EntityLivingBase target;
+              private static long targetTime;
+              private static boolean openMenu;
+
+              private final KeyBinding menuKey = new KeyBinding("Меню Holy Visuals", Keyboard.KEY_RSHIFT, "Holy Visuals");
+              private final WorldVisuals world = new WorldVisuals();
+
+              @Mod.EventHandler
+              public void init(FMLInitializationEvent event) {
+                  Settings.load();
+                  ClientRegistry.registerKeyBinding(menuKey);
+                  MinecraftForge.EVENT_BUS.register(this);
+                  MinecraftForge.EVENT_BUS.register(world);
+                  MinecraftForge.EVENT_BUS.register(new Hud());
+                  ClientCommandHandler.instance.registerCommand(new CommandBase() {
+                      @Override public String getCommandName() { return "hv"; }
+                      @Override public String getCommandUsage(ICommandSender s) { return "/hv"; }
+                      @Override public boolean canCommandSenderUseCommand(ICommandSender s) { return true; }
+                      @Override public void processCommand(ICommandSender s, String[] args) { openMenu = true; }
+                  });
+              }
+
+              @SubscribeEvent
+              public void onTick(TickEvent.ClientTickEvent event) {
+                  if (event.phase != TickEvent.Phase.END) return;
+                  if (MC.theWorld == null || MC.thePlayer == null) {
+                      target = null;
+                      world.clear();
+                      return;
+                  }
+                  boolean pressed = menuKey.isPressed();
+                  // Команда открывает меню тиком позже: сначала должен закрыться чат.
+                  if ((pressed || openMenu) && MC.currentScreen == null) MC.displayGuiScreen(new Menu());
+                  openMenu = false;
+                  if (!MC.isGamePaused()) world.tick();
+              }
+
+              @SubscribeEvent
+              public void onAttack(AttackEntityEvent event) {
+                  // В одиночной игре событие приходит и от сервера, поэтому сверяем игрока.
+                  if (event.entityPlayer != MC.thePlayer || !(event.target instanceof EntityLivingBase)) return;
+                  target = (EntityLivingBase) event.target;
+                  targetTime = System.currentTimeMillis();
+                  if (Feature.HIT_PARTICLES.on) world.burst(target);
+              }
+
+              @SubscribeEvent
+              public void onMouse(MouseEvent event) {
+                  if (event.button == 0 && event.buttonstate) CLICKS.add(System.currentTimeMillis());
+              }
+
+              public static int cps() {
+                  long now = System.currentTimeMillis();
+                  while (!CLICKS.isEmpty() && now - CLICKS.peek() > 1000L) CLICKS.poll();
+                  return CLICKS.size();
+              }
+
+              /** Последний, кого ударил игрок. Сбрасывается через 4 секунды. */
+              public static EntityLivingBase target() {
+                  if (target != null && (target.isDead || target.worldObj != MC.theWorld
+                          || System.currentTimeMillis() - targetTime > 4000L)) target = null;
+                  return target;
+              }
+          }
+          END_OF_FILE
+
+          cat > src/main/java/holyvisuals/Settings.java <<'END_OF_FILE'
+          package holyvisuals;
+
+          import net.minecraft.client.Minecraft;
+          import java.io.*;
+          import java.util.Properties;
+
+          /** Функции мода, цветовые темы и сохранение настроек. */
+          public final class Settings {
+              public enum Feature {
+                  TARGET_RING("Кольцо на цели", true),
+                  HIT_PARTICLES("Частицы удара", true),
+                  TRAIL("След (вид F5)", true),
+                  JUMP_CIRCLE("Круг прыжка", true),
+                  HAT("Шляпа (вид F5)", true),
+                  BLOCK("Подсветка блока", true),
+                  FOG("Цветной туман", false),
+                  WATERMARK("FPS и пинг", true),
+                  COORDS("Координаты", true),
+                  TARGET_HUD("Панель цели", true),
+                  ARMOR("Броня", true),
+                  EFFECTS("Эффекты зелий", true),
+                  KEYS("Клавиши и CPS", false),
+                  LITE("Экономный режим", false);
+
+                  public final String label;
+                  public boolean on;
+                  Feature(String label, boolean on) { this.label = label; this.on = on; }
+              }
+
+              private static final String[] NAMES = {"Аврора", "Закат", "Сакура", "Лёд", "Золото"};
+              private static final int[][] COLORS = {
+                  {0x35F2B5, 0x7A5CFF}, {0xFF8A3D, 0xFF3D77}, {0xFFB3D9, 0xC86BFF},
+                  {0xE6FBFF, 0x38A6FF}, {0xFFF0A8, 0xFFA31A}
+              };
+              private static int theme;
+
+              private Settings() {}
+
+              public static String themeName() { return NAMES[theme]; }
+              public static void nextTheme() { theme = (theme + 1) % NAMES.length; }
+
+              /** Переливающийся цвет темы без альфы. phase: 1.0 = полный круг. */
+              public static int color(double phase) {
+                  double time = (System.currentTimeMillis() % 3000L) / 3000.0;
+                  float k = (float) (Math.sin((time + phase) * Math.PI * 2) * 0.5 + 0.5);
+                  int a = COLORS[theme][0], b = COLORS[theme][1];
+                  return mix(a >> 16 & 255, b >> 16 & 255, k) << 16
+                       | mix(a >> 8 & 255, b >> 8 & 255, k) << 8
+                       | mix(a & 255, b & 255, k);
+              }
+
+              private static int mix(int a, int b, float k) { return (int) (a + (b - a) * k); }
+
+              private static File file() {
+                  return new File(Minecraft.getMinecraft().mcDataDir, "config/holyvisuals.properties");
+              }
+
+              public static void load() {
+                  if (!file().exists()) return;
+                  Properties p = new Properties();
+                  try (InputStream in = new FileInputStream(file())) {
+                      p.load(in);
+                      for (Feature f : Feature.values())
+                          f.on = Boolean.parseBoolean(p.getProperty(f.name(), String.valueOf(f.on)));
+                      theme = Math.floorMod(Integer.parseInt(p.getProperty("theme", "0").trim()), NAMES.length);
+                  } catch (IOException | IllegalArgumentException e) {
+                      System.err.println("[HolyVisuals] Не удалось прочитать настройки: " + e);
+                  }
+              }
+
+              public static void save() {
+                  Properties p = new Properties();
+                  for (Feature f : Feature.values()) p.setProperty(f.name(), String.valueOf(f.on));
+                  p.setProperty("theme", String.valueOf(theme));
+                  file().getParentFile().mkdirs();
+                  try (OutputStream out = new FileOutputStream(file())) {
+                      p.store(out, "Holy Visuals");
+                  } catch (IOException e) {
+                      System.err.println("[HolyVisuals] Не удалось сохранить настройки: " + e);
+                  }
+              }
+          }
+          END_OF_FILE
+
+          cat > src/main/java/holyvisuals/WorldVisuals.java <<'END_OF_FILE'
+          package holyvisuals;
+
+          import holyvisuals.Settings.Feature;
+          import net.minecraft.block.Block;
+          import net.minecraft.block.material.Material;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.renderer.*;
+          import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
+          import net.minecraft.entity.Entity;
+          import net.minecraft.entity.EntityLivingBase;
+          import net.minecraft.util.*;
+          import net.minecraftforge.client.event.*;
+          import net.minecraftforge.event.entity.living.LivingEvent;
+          import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+          import org.lwjgl.opengl.GL11;
+          import java.util.*;
+
+          /**
+           * Эффекты в мире. Только простая геометрия через Tessellator:
+           * без шейдеров, FBO, трафарета и толстых линий, чтобы не зависеть от их поддержки в GL4ES.
+           */
+          public class WorldVisuals {
+              private static final Minecraft MC = Minecraft.getMinecraft();
+              private static final int TRAIL_LIFE = 16, CIRCLE_LIFE = 18;
+              private final List<Spark> sparks = new ArrayList<Spark>();
+              private final List<double[]> circles = new ArrayList<double[]>(); // x, y, z, возраст
+              private final Deque<double[]> trail = new ArrayDeque<double[]>(); // x, y, z, возраст
+              private final Random random = new Random();
+              private double camX, camY, camZ;
+
+              private static final class Spark {
+                  double x, y, z, px, py, pz, vx, vy, vz, hue;
+                  int age, life;
+              }
+
+              public void clear() { sparks.clear(); circles.clear(); trail.clear(); }
+
+              public void burst(EntityLivingBase e) {
+                  int count = Feature.LITE.on ? 6 : 14, limit = Feature.LITE.on ? 50 : 160;
+                  for (int i = 0; i < count && sparks.size() < limit; i++) {
+                      Spark s = new Spark();
+                      s.x = s.px = e.posX + (random.nextDouble() - 0.5) * e.width;
+                      s.y = s.py = e.posY + e.height * (0.35 + random.nextDouble() * 0.5);
+                      s.z = s.pz = e.posZ + (random.nextDouble() - 0.5) * e.width;
+                      s.vx = random.nextGaussian() * 0.09;
+                      s.vy = 0.03 + random.nextDouble() * 0.13;
+                      s.vz = random.nextGaussian() * 0.09;
+                      s.hue = random.nextDouble();
+                      s.life = 16 + random.nextInt(14);
+                      sparks.add(s);
+                  }
+              }
+
+              public void tick() {
+                  for (Iterator<Spark> it = sparks.iterator(); it.hasNext();) {
+                      Spark s = it.next();
+                      if (++s.age >= s.life) { it.remove(); continue; }
+                      s.px = s.x; s.py = s.y; s.pz = s.z;
+                      s.x += s.vx; s.y += s.vy; s.z += s.vz;
+                      s.vx *= 0.92; s.vz *= 0.92; s.vy = s.vy * 0.94 - 0.006;
+                  }
+                  for (Iterator<double[]> it = circles.iterator(); it.hasNext();)
+                      if (++it.next()[3] >= CIRCLE_LIFE) it.remove();
+                  for (double[] p : trail) p[3]++;
+                  while (!trail.isEmpty() && trail.peekFirst()[3] >= TRAIL_LIFE) trail.pollFirst();
+
+                  Entity me = MC.thePlayer;
+                  if (!Feature.TRAIL.on) { trail.clear(); return; }
+                  double dx = me.posX - me.prevPosX, dy = me.posY - me.prevPosY, dz = me.posZ - me.prevPosZ;
+                  double moved = dx * dx + dy * dy + dz * dz;
+                  if (moved > 64) trail.clear(); // телепорт: не тянем ленту через весь мир
+                  else if (moved > 0.0004) trail.addLast(new double[]{me.prevPosX, me.prevPosY, me.prevPosZ, 0});
+              }
+
+              @SubscribeEvent
+              public void onJump(LivingEvent.LivingJumpEvent event) {
+                  if (Feature.JUMP_CIRCLE.on && event.entityLiving == MC.thePlayer)
+                      circles.add(new double[]{MC.thePlayer.posX, MC.thePlayer.posY + 0.03, MC.thePlayer.posZ, 0});
+              }
+
+              @SubscribeEvent
+              public void onFog(EntityViewRenderEvent.FogColors event) {
+                  if (!Feature.FOG.on || event.block.getMaterial() != Material.air) return;
+                  int c = Settings.color(0);
+                  event.red = event.red * 0.65F + (c >> 16 & 255) / 255F * 0.35F;
+                  event.green = event.green * 0.65F + (c >> 8 & 255) / 255F * 0.35F;
+                  event.blue = event.blue * 0.65F + (c & 255) / 255F * 0.35F;
+              }
+
+              @SubscribeEvent
+              public void onRender(RenderWorldLastEvent event) {
+                  if (MC.thePlayer == null || MC.getRenderViewEntity() == null) return;
+                  float pt = event.partialTicks;
+                  camera(pt);
+                  begin(true);
+                  if (Feature.TRAIL.on) drawTrail(pt);
+                  if (Feature.JUMP_CIRCLE.on) drawCircles(pt);
+                  EntityLivingBase target = HolyVisuals.target();
+                  if (Feature.TARGET_RING.on && target != null && target.isEntityAlive()) drawTargetRing(target, pt);
+                  if (Feature.HIT_PARTICLES.on && !sparks.isEmpty()) drawSparks(pt);
+                  if (Feature.HAT.on && MC.gameSettings.thirdPersonView != 0 && !MC.thePlayer.isInvisible()
+                          && !MC.thePlayer.isPlayerSleeping()) drawHat(pt);
+                  end();
+              }
+
+              @SubscribeEvent
+              public void onBlock(DrawBlockHighlightEvent event) {
+                  if (!Feature.BLOCK.on || event.target == null
+                          || event.target.typeOfHit != MovingObjectPosition.MovingObjectType.BLOCK) return;
+                  BlockPos pos = event.target.getBlockPos();
+                  Block block = MC.theWorld.getBlockState(pos).getBlock();
+                  if (block.getMaterial() == Material.air) return;
+                  event.setCanceled(true);
+                  camera(event.partialTicks);
+                  block.setBlockBoundsBasedOnState(MC.theWorld, pos);
+                  AxisAlignedBB b = block.getSelectedBoundingBox(MC.theWorld, pos)
+                          .expand(0.003, 0.003, 0.003).offset(-camX, -camY, -camZ);
+                  begin(false);
+                  WorldRenderer w = start(GL11.GL_QUADS);
+                  int lo = Settings.color(0), hi = Settings.color(0.35);
+                  double[][] c = {{b.minX, b.minZ}, {b.maxX, b.minZ}, {b.maxX, b.maxZ}, {b.minX, b.maxZ}};
+                  for (int i = 0; i < 4; i++) {
+                      double[] p = c[i], q = c[(i + 1) % 4];
+                      v(w, p[0], b.minY, p[1], lo, 50); v(w, q[0], b.minY, q[1], lo, 50);
+                      v(w, q[0], b.maxY, q[1], hi, 85); v(w, p[0], b.maxY, p[1], hi, 85);
+                  }
+                  for (double[] p : c) v(w, p[0], b.maxY, p[1], hi, 85);
+                  for (double[] p : c) v(w, p[0], b.minY, p[1], lo, 50);
+                  draw();
+                  w = start(GL11.GL_LINES);
+                  for (int i = 0; i < 4; i++) {
+                      double[] p = c[i], q = c[(i + 1) % 4];
+                      v(w, p[0], b.minY, p[1], lo, 230); v(w, q[0], b.minY, q[1], lo, 230);
+                      v(w, p[0], b.maxY, p[1], hi, 230); v(w, q[0], b.maxY, q[1], hi, 230);
+                      v(w, p[0], b.minY, p[1], lo, 230); v(w, p[0], b.maxY, p[1], hi, 230);
+                  }
+                  draw();
+                  end();
+              }
+
+              private void drawTrail(float pt) {
+                  // От первого лица лента загораживала бы обзор.
+                  if (trail.isEmpty() || MC.gameSettings.thirdPersonView == 0) return;
+                  List<double[]> pts = new ArrayList<double[]>(trail);
+                  Entity me = MC.thePlayer;
+                  pts.add(new double[]{lerp(me.lastTickPosX, me.posX, pt), lerp(me.lastTickPosY, me.posY, pt),
+                          lerp(me.lastTickPosZ, me.posZ, pt), -pt});
+                  WorldRenderer w = start(GL11.GL_QUADS);
+                  for (int i = 1; i < pts.size(); i++) {
+                      double[] a = pts.get(i - 1), b = pts.get(i);
+                      int ca = Settings.color(a[3] / 20), cb = Settings.color(b[3] / 20);
+                      int aa = alpha(130 * (1 - (a[3] + pt) / 
