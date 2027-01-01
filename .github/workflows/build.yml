@@ -401,4 +401,335 @@ jobs:
                   for (int i = 1; i < pts.size(); i++) {
                       double[] a = pts.get(i - 1), b = pts.get(i);
                       int ca = Settings.color(a[3] / 20), cb = Settings.color(b[3] / 20);
-                      int aa = alpha(130 * (1 - (a[3] + pt) / 
+                      int aa = alpha(130 * (1 - (a[3] + pt) / TRAIL_LIFE)), ab = alpha(130 * (1 - (b[3] + pt) / TRAIL_LIFE));
+                      double ax = a[0] - camX, ay = a[1] - camY, az = a[2] - camZ;
+                      double bx = b[0] - camX, by = b[1] - camY, bz = b[2] - camZ;
+                      v(w, ax, ay + 0.1, az, ca, aa / 4); v(w, bx, by + 0.1, bz, cb, ab / 4);
+                      v(w, bx, by + 1.6, bz, cb, ab); v(w, ax, ay + 1.6, az, ca, aa);
+                      // Полоса у ног: видна и сзади, когда вертикальная лента стоит ребром.
+                      double dx = bx - ax, dz = bz - az, len = Math.sqrt(dx * dx + dz * dz);
+                      if (len < 0.001) continue;
+                      double sx = -dz / len * 0.3, sz = dx / len * 0.3;
+                      v(w, ax - sx, ay + 0.05, az - sz, ca, aa); v(w, bx - sx, by + 0.05, bz - sz, cb, ab);
+                      v(w, bx + sx, by + 0.05, bz + sz, cb, ab); v(w, ax + sx, ay + 0.05, az + sz, ca, aa);
+                  }
+                  draw();
+              }
+
+              private void drawCircles(float pt) {
+                  if (circles.isEmpty()) return;
+                  int n = segments();
+                  WorldRenderer w = start(GL11.GL_QUADS);
+                  for (double[] c : circles) {
+                      double k = Math.min(1, (c[3] + pt) / CIRCLE_LIFE);
+                      double r = 0.25 + 1.25 * (1 - (1 - k) * (1 - k));
+                      int a = alpha(210 * (1 - k));
+                      double x = c[0] - camX, y = c[1] - camY, z = c[2] - camZ;
+                      band(w, n, x, y, z, r * 0.55, r, 0, 0, a);
+                      band(w, n, x, y, z, r, r + 0.07, 0, a, 0);
+                  }
+                  draw();
+              }
+
+              private void drawTargetRing(EntityLivingBase e, float pt) {
+                  double x = lerp(e.lastTickPosX, e.posX, pt) - camX;
+                  double y = lerp(e.lastTickPosY, e.posY, pt) - camY;
+                  double z = lerp(e.lastTickPosZ, e.posZ, pt) - camZ;
+                  double t = (System.currentTimeMillis() % 2000L) / 2000.0 * Math.PI * 2;
+                  double h = y + e.height * (0.5 - 0.5 * Math.cos(t));
+                  double r = e.width * 0.5 + 0.35, tail = -Math.sin(t) * e.height * 0.3;
+                  WorldRenderer w = start(GL11.GL_QUADS);
+                  band(w, segments(), x, h, z, r, r, tail, 170, 0);
+                  band(w, segments(), x, h, z, r, r + 0.05, 0, 255, 0);
+                  draw();
+              }
+
+              private void drawSparks(float pt) {
+                  // Направления «вправо» и «вверх» относительно камеры.
+                  double rx = ActiveRenderInfo.getRotationX(), rz = ActiveRenderInfo.getRotationZ();
+                  double ux = ActiveRenderInfo.getRotationYZ(), uy = ActiveRenderInfo.getRotationXZ(), uz = ActiveRenderInfo.getRotationXY();
+                  int n = Feature.LITE.on ? 5 : 8;
+                  WorldRenderer w = start(GL11.GL_TRIANGLES);
+                  for (Spark s : sparks) {
+                      double k = Math.min(1, (s.age + pt) / s.life);
+                      int color = Settings.color(s.hue), a = alpha(255 * (1 - k));
+                      double x = lerp(s.px, s.x, pt) - camX, y = lerp(s.py, s.y, pt) - camY, z = lerp(s.pz, s.z, pt) - camZ;
+                      for (int layer = 0; layer < 2; layer++) {
+                          double size = (layer == 0 ? 0.15 : 0.05) * (1 - k * 0.5);
+                          int c = layer == 0 ? color : 0xFFFFFF;
+                          for (int i = 0; i < n; i++) {
+                              v(w, x, y, z, c, a);
+                              for (int j = i; j <= i + 1; j++) {
+                                  double ang = Math.PI * 2 * j / n, p = Math.cos(ang) * size, q = Math.sin(ang) * size;
+                                  v(w, x + rx * p + ux * q, y + uy * q, z + rz * p + uz * q, c, 0);
+                              }
+                          }
+                      }
+                  }
+                  draw();
+              }
+
+              private void drawHat(float pt) {
+                  EntityLivingBase e = MC.thePlayer;
+                  double x = lerp(e.lastTickPosX, e.posX, pt) - camX;
+                  double y = lerp(e.lastTickPosY, e.posY, pt) - camY + e.height + (e.isSneaking() ? -0.17 : 0.08);
+                  double z = lerp(e.lastTickPosZ, e.posZ, pt) - camZ;
+                  GlStateManager.blendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+                  WorldRenderer w = start(GL11.GL_QUADS);
+                  band(w, segments(), x, y, z, 0.62, 0.0, 0.3, 120, 190);
+                  band(w, segments(), x, y, z, 0.60, 0.64, 0, 230, 230);
+                  draw();
+              }
+
+              /** Полоса между окружностями r1 (высота y) и r2 (высота y + dy). */
+              private static void band(WorldRenderer w, int n, double x, double y, double z,
+                                       double r1, double r2, double dy, int a1, int a2) {
+                  for (int i = 0; i < n; i++) {
+                      double s = Math.PI * 2 * i / n, e = Math.PI * 2 * (i + 1) / n;
+                      int cs = Settings.color((double) i / n), ce = Settings.color((double) (i + 1) / n);
+                      v(w, x + Math.cos(s) * r1, y, z + Math.sin(s) * r1, cs, a1);
+                      v(w, x + Math.cos(e) * r1, y, z + Math.sin(e) * r1, ce, a1);
+                      v(w, x + Math.cos(e) * r2, y + dy, z + Math.sin(e) * r2, ce, a2);
+                      v(w, x + Math.cos(s) * r2, y + dy, z + Math.sin(s) * r2, cs, a2);
+                  }
+              }
+
+              private void camera(float pt) {
+                  Entity v = MC.getRenderViewEntity();
+                  camX = lerp(v.lastTickPosX, v.posX, pt);
+                  camY = lerp(v.lastTickPosY, v.posY, pt);
+                  camZ = lerp(v.lastTickPosZ, v.posZ, pt);
+              }
+
+              private static int segments() { return Feature.LITE.on ? 20 : 48; }
+              private static double lerp(double a, double b, double k) { return a + (b - a) * k; }
+              private static int alpha(double a) { return (int) Math.max(0, Math.min(255, a)); }
+
+              private static WorldRenderer start(int mode) {
+                  WorldRenderer w = Tessellator.getInstance().getWorldRenderer();
+                  w.begin(mode, DefaultVertexFormats.POSITION_COLOR);
+                  return w;
+              }
+              private static void draw() { Tessellator.getInstance().draw(); }
+              private static void v(WorldRenderer w, double x, double y, double z, int rgb, int a) {
+                  w.pos(x, y, z).color(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255, a).endVertex();
+              }
+
+              private static void begin(boolean glow) {
+                  GlStateManager.pushMatrix();
+                  GlStateManager.disableTexture2D();
+                  GlStateManager.disableLighting();
+                  GlStateManager.disableAlpha();
+                  GlStateManager.disableCull();
+                  GlStateManager.enableBlend();
+                  GlStateManager.blendFunc(GL11.GL_SRC_ALPHA, glow ? GL11.GL_ONE : GL11.GL_ONE_MINUS_SRC_ALPHA);
+                  GlStateManager.enableDepth(); // сквозь стены ничего не видно
+                  GlStateManager.depthMask(false);
+                  GlStateManager.shadeModel(GL11.GL_SMOOTH);
+              }
+
+              private static void end() {
+                  GlStateManager.shadeModel(GL11.GL_FLAT);
+                  GlStateManager.depthMask(true);
+                  GlStateManager.blendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+                  GlStateManager.disableBlend();
+                  GlStateManager.enableCull();
+                  GlStateManager.enableAlpha();
+                  GlStateManager.enableTexture2D();
+                  GlStateManager.color(1, 1, 1, 1);
+                  GlStateManager.popMatrix();
+              }
+          }
+          END_OF_FILE
+
+          cat > src/main/java/holyvisuals/Hud.java <<'END_OF_FILE'
+          package holyvisuals;
+
+          import holyvisuals.Settings.Feature;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.Gui;
+          import net.minecraft.client.gui.ScaledResolution;
+          import net.minecraft.client.network.NetworkPlayerInfo;
+          import net.minecraft.client.renderer.GlStateManager;
+          import net.minecraft.client.renderer.RenderHelper;
+          import net.minecraft.client.resources.I18n;
+          import net.minecraft.client.settings.KeyBinding;
+          import net.minecraft.entity.EntityLivingBase;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.potion.Potion;
+          import net.minecraft.potion.PotionEffect;
+          import net.minecraftforge.client.event.RenderGameOverlayEvent;
+          import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+
+          /** Плашки на экране. */
+          public class Hud {
+              private static final Minecraft MC = Minecraft.getMinecraft();
+              private static final int BACK = 0x90101018;
+              private float shownHealth;
+              private EntityLivingBase lastTarget;
+              private long lastFrame;
+
+              @SubscribeEvent
+              public void onOverlay(RenderGameOverlayEvent.Post event) {
+                  if (event.type != RenderGameOverlayEvent.ElementType.ALL || MC.thePlayer == null
+                          || MC.gameSettings.showDebugInfo || MC.currentScreen instanceof Menu) return;
+                  ScaledResolution r = event.resolution;
+                  int w = r.getScaledWidth(), h = r.getScaledHeight();
+                  int y = 4;
+                  if (Feature.WATERMARK.on) y = plate("Holy Visuals  " + Minecraft.getDebugFPS() + " FPS  " + ping() + " мс", 4, y);
+                  if (Feature.COORDS.on) y = plate("XYZ  " + (int) Math.floor(MC.thePlayer.posX) + "  "
+                          + (int) Math.floor(MC.thePlayer.posY) + "  " + (int) Math.floor(MC.thePlayer.posZ), 4, y);
+                  if (Feature.EFFECTS.on) for (PotionEffect e : MC.thePlayer.getActivePotionEffects()) {
+                      int level = e.getAmplifier() + 1;
+                      y = plate(I18n.format(e.getEffectName()) + (level > 1 ? " " + level : "")
+                              + "  " + Potion.getDurationString(e), 4, y);
+                  }
+                  if (Feature.KEYS.on) keys(4, y + 2);
+                  if (Feature.ARMOR.on) armor(w / 2 + 96, h - 18);
+                  if (Feature.TARGET_HUD.on) target(w / 2 + 14, h / 2 + 14);
+                  GlStateManager.color(1, 1, 1, 1);
+              }
+
+              private int plate(String text, int x, int y) {
+                  int width = MC.fontRendererObj.getStringWidth(text) + 10;
+                  Gui.drawRect(x, y, x + width, y + 13, BACK);
+                  Gui.drawRect(x, y, x + 2, y + 13, 0xFF000000 | Settings.color(y / 90.0));
+                  MC.fontRendererObj.drawStringWithShadow(text, x + 6, y + 3, 0xFFFFFF);
+                  return y + 15;
+              }
+
+              private int ping() {
+                  if (MC.getNetHandler() == null) return 0;
+                  NetworkPlayerInfo info = MC.getNetHandler().getPlayerInfo(MC.thePlayer.getUniqueID());
+                  return info == null ? 0 : info.getResponseTime();
+              }
+
+              private void keys(int x, int y) {
+                  key(MC.gameSettings.keyBindForward, "W", x + 20, y, 18);
+                  key(MC.gameSettings.keyBindLeft, "A", x, y + 20, 18);
+                  key(MC.gameSettings.keyBindBack, "S", x + 20, y + 20, 18);
+                  key(MC.gameSettings.keyBindRight, "D", x + 40, y + 20, 18);
+                  key(MC.gameSettings.keyBindAttack, HolyVisuals.cps() + " CPS", x, y + 40, 58);
+              }
+
+              private void key(KeyBinding bind, String text, int x, int y, int width) {
+                  Gui.drawRect(x, y, x + width, y + 18, bind.isKeyDown() ? 0xC0000000 | Settings.color(x / 90.0) : BACK);
+                  MC.fontRendererObj.drawStringWithShadow(text,
+                          x + (width - MC.fontRendererObj.getStringWidth(text)) / 2, y + 5, 0xFFFFFF);
+              }
+
+              private void armor(int x, int y) {
+                  GlStateManager.enableRescaleNormal();
+                  RenderHelper.enableGUIStandardItemLighting();
+                  for (int i = 3; i >= 0; i--) {
+                      ItemStack s = MC.thePlayer.inventory.armorInventory[i];
+                      if (s == null) continue;
+                      MC.getRenderItem().renderItemAndEffectIntoGUI(s, x, y);
+                      MC.getRenderItem().renderItemOverlays(MC.fontRendererObj, s, x, y);
+                      x += 17;
+                  }
+                  RenderHelper.disableStandardItemLighting();
+                  GlStateManager.disableRescaleNormal();
+                  GlStateManager.disableLighting();
+              }
+
+              private void target(int x, int y) {
+                  EntityLivingBase t = HolyVisuals.target();
+                  long now = System.currentTimeMillis();
+                  float dt = Math.min(0.1F, (now - lastFrame) / 1000F);
+                  lastFrame = now;
+                  if (t == null) { lastTarget = null; return; }
+                  float max = Math.max(1, t.getMaxHealth()), hp = Math.max(0, Math.min(max, t.getHealth()));
+                  if (t != lastTarget) { shownHealth = hp; lastTarget = t; }
+                  shownHealth += (hp - shownHealth) * Math.min(1, dt * 10);
+
+                  String name = t.getDisplayName().getFormattedText();
+                  String info = String.format("%.1f HP  %.1f м", hp, MC.thePlayer.getDistanceToEntity(t));
+                  int width = Math.max(110, Math.max(MC.fontRendererObj.getStringWidth(name), MC.fontRendererObj.getStringWidth(info)) + 12);
+                  Gui.drawRect(x, y, x + width, y + 36, BACK);
+                  MC.fontRendererObj.drawStringWithShadow(name, x + 6, y + 5, 0xFFFFFF);
+                  MC.fontRendererObj.drawStringWithShadow(info, x + 6, y + 16, 0xC8C8D0);
+                  Gui.drawRect(x + 6, y + 28, x + width - 6, y + 31, 0xFF2A2A34);
+                  int bar = Math.round((width - 12) * shownHealth / max);
+                  for (int i = 0; i < bar; i += 4)
+                      Gui.drawRect(x + 6 + i, y + 28, x + 6 + Math.min(bar, i + 4), y + 31, 0xFF000000 | Settings.color(i / 200.0));
+              }
+          }
+          END_OF_FILE
+
+          cat > src/main/java/holyvisuals/Menu.java <<'END_OF_FILE'
+          package holyvisuals;
+
+          import holyvisuals.Settings.Feature;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.GuiButton;
+          import net.minecraft.client.gui.GuiScreen;
+
+          /** Меню: правый Shift или команда /hv. Крупные кнопки под палец. */
+          public class Menu extends GuiScreen {
+              private static final int THEME = 100, CLOSE = 101;
+
+              @Override
+              public void initGui() {
+                  buttonList.clear();
+                  int x = width / 2 - 142, y = top();
+                  Feature[] all = Feature.values();
+                  for (int i = 0; i < all.length; i++)
+                      buttonList.add(new Row(i, x + i % 2 * 144, y + i / 2 * 21, all[i].label, all[i]));
+                  int last = y + (all.length + 1) / 2 * 21 + 4;
+                  buttonList.add(new Row(THEME, x, last, "Тема: " + Settings.themeName(), null));
+                  buttonList.add(new Row(CLOSE, x + 144, last, "Закрыть", null));
+              }
+
+              private int top() { return Math.max(20, height / 2 - 80); }
+
+              @Override
+              protected void actionPerformed(GuiButton b) {
+                  if (b.id == CLOSE) { mc.displayGuiScreen(null); return; }
+                  if (b.id == THEME) {
+                      Settings.nextTheme();
+                      b.displayString = "Тема: " + Settings.themeName();
+                  } else {
+                      Feature f = Feature.values()[b.id];
+                      f.on = !f.on;
+                  }
+              }
+
+              @Override public void onGuiClosed() { Settings.save(); }
+              @Override public boolean doesGuiPauseGame() { return false; }
+
+              @Override
+              public void drawScreen(int mx, int my, float pt) {
+                  drawRect(0, 0, width, height, 0x80080810);
+                  drawCenteredString(fontRendererObj, "Holy Visuals", width / 2, top() - 14, Settings.color(0));
+                  super.drawScreen(mx, my, pt);
+              }
+
+              private static final class Row extends GuiButton {
+                  private final Feature feature;
+                  Row(int id, int x, int y, String text, Feature feature) {
+                      super(id, x, y, 140, 19, text);
+                      this.feature = feature;
+                  }
+                  @Override
+                  public void drawButton(Minecraft mc, int mx, int my) {
+                      if (!visible) return;
+                      hovered = mx >= xPosition && my >= yPosition && mx < xPosition + width && my < yPosition + height;
+                      drawRect(xPosition, yPosition, xPosition + width, yPosition + height, hovered ? 0xD0303040 : 0xC0181822);
+                      mc.fontRendererObj.drawStringWithShadow(displayString, xPosition + 7, yPosition + 6, 0xFFFFFF);
+                      if (feature == null) return;
+                      int sx = xPosition + width - 27, sy = yPosition + 5;
+                      drawRect(sx, sy, sx + 20, sy + 9, feature.on ? 0xFF000000 | Settings.color(id / 14.0) : 0xFF454552);
+                      int knob = feature.on ? sx + 11 : sx + 1;
+                      drawRect(knob, sy + 1, knob + 8, sy + 8, 0xFFFFFFFF);
+                  }
+              }
+          }
+          END_OF_FILE
+      - name: Build
+        run: gradle build --no-daemon --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HolyVisuals-1.8.9
+          path: build/libs/HolyVisuals-1.0.jar
+          if-no-files-found: error
